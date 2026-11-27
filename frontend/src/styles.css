@@ -266,3 +266,26 @@ button.list-item:hover, a.list-item:hover { background: var(--surface-2); text-d
 .landing-steps { display: grid; gap: 0.75rem; }
 @media (min-width: 640px) { .landing-steps { grid-template-columns: repeat(3, 1fr); } }
 .footer { text-align: center; color: var(--text-muted); font-size: 0.8rem; padding: 1rem 1rem 6rem; } /* clears the Add expense button */
+
+/* Live notification toast */
+.live-toast {
+    position: fixed;
+    top: calc(env(safe-area-inset-top, 0px) + 64px);
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 1000;
+    max-width: min(92vw, 420px);
+    padding: 12px 16px;
+    border-radius: 12px;
+    background: #111827;
+    color: #fff;
+    font-size: 0.9rem;
+    line-height: 1.35;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.25);
+    cursor: pointer;
+    animation: live-toast-in 0.2s ease-out;
+}
+@keyframes live-toast-in {
+    from { opacity: 0; transform: translate(-50%, -8px); }
+    to { opacity: 1; transform: translate(-50%, 0); }
+}

@@ -1,8 +1,8 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { Bell, UserRound } from 'lucide-react';
 import { useAuth } from '../auth/AuthContext';
-import { useSocketEvents } from '../context/SocketContext';
+import { useResync, useSocketEvents } from '../context/SocketContext';
 import { useApiData } from '../hooks/useApiData';
 import { api } from '../api';
 
@@ -32,15 +32,42 @@ const SignedInActions = () => {
     const navigate = useNavigate();
     const { data, reload } = useApiData(null, api.notifications);
     const [seenAll, setSeenAll] = useState(false);
+    const [toast, setToast] = useState(null);
+    const knownIds = useRef(null); // null until the first load, so old notifications don't pop up as toasts
     useSocketEvents(['update_notifications'], () => {
         setSeenAll(false);
         reload();
     });
+    useResync(reload);
+
+    // Pop up a toast for any unread notification we haven't shown yet
+    useEffect(() => {
+        if (!data) return;
+        const list = data.notifications || [];
+        if (knownIds.current === null) {
+            knownIds.current = new Set(list.map(n => n.id));
+            return;
+        }
+        const fresh = list.filter(n => !knownIds.current.has(n.id) && !n.is_read);
+        list.forEach(n => knownIds.current.add(n.id));
+        if (fresh.length > 0) setToast(fresh[0].message);
+    }, [data]);
+
+    useEffect(() => {
+        if (!toast) return undefined;
+        const timer = setTimeout(() => setToast(null), 5000);
+        return () => clearTimeout(timer);
+    }, [toast]);
 
     const unread = seenAll ? 0 : (data?.notifications || []).filter(n => !n.is_read).length;
 
     return (
         <div className="topbar-actions">
+            {toast && (
+                <div className="live-toast" role="status" onClick={() => { setToast(null); setSeenAll(true); navigate('/activity'); }}>
+                    {toast}
+                </div>
+            )}
             <button
                 className="btn btn-ghost icon-btn"
                 aria-label={unread ? `Activity, ${unread} new` : 'Activity'}

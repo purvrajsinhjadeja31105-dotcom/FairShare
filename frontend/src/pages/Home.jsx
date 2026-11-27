@@ -4,7 +4,7 @@ import { Plus, Users, ChevronRight } from 'lucide-react';
 import { api } from '../api';
 import { useAuth } from '../auth/AuthContext';
 import { useApiData } from '../hooks/useApiData';
-import { useSocketEvents } from '../context/SocketContext';
+import { useResync, useSocketEvents } from '../context/SocketContext';
 import { Avatar, BalanceText, EmptyState, ErrorNotice, Sheet, Spinner } from '../components/ui';
 import { PendingPayments } from '../components/PendingPayments';
 import { SettleSheet } from '../components/SettleSheet';
@@ -32,6 +32,7 @@ export default function Home() {
     const navigate = useNavigate();
     const { data, error, loading, reload } = useApiData('overview', api.overview);
     useSocketEvents(LIVE_EVENTS, reload);
+    useResync(reload);
 
     const [settlePerson, setSettlePerson] = useState(null);   // person chosen from the list
     const [settleTarget, setSettleTarget] = useState(null);   // { person, group } being settled

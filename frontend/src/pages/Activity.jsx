@@ -2,7 +2,7 @@ import { useEffect } from 'react';
 import { Bell } from 'lucide-react';
 import { api } from '../api';
 import { useApiData } from '../hooks/useApiData';
-import { useSocketEvents } from '../context/SocketContext';
+import { useResync, useSocketEvents } from '../context/SocketContext';
 import { EmptyState, ErrorNotice, Spinner } from '../components/ui';
 import { timeAgo } from '../utils/format';
 
@@ -10,6 +10,7 @@ import { timeAgo } from '../utils/format';
 export default function Activity() {
     const { data, error, loading, reload } = useApiData(null, api.notifications);
     useSocketEvents(['update_notifications'], reload);
+    useResync(reload);
 
     // Opening this screen marks everything as read
     useEffect(() => {

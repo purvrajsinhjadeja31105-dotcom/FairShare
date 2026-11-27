@@ -51,3 +51,33 @@ export const useSocketEvents = (events, onEvent) => {
         return () => names.forEach(name => socket.off(name, handler));
     }, [socket, eventKey]);
 };
+
+/**
+ * Optional speed-up: refetch right when the app returns to the foreground or the device comes back online,
+ * instead of waiting for Socket.io to notice the dead connection and reconnect. Reconnects themselves are
+ * handled by the server (it re-sends the update events when a client connects), not here.
+ */
+// eslint-disable-next-line react-refresh/only-export-components
+export const useResync = (onResync) => {
+    const handlerRef = useRef(onResync);
+    useEffect(() => {
+        handlerRef.current = onResync;
+    });
+
+    useEffect(() => {
+        let last = 0;
+        const run = () => {
+            const now = Date.now();
+            if (now - last < 2000) return;
+            last = now;
+            handlerRef.current();
+        };
+        const onVisible = () => { if (document.visibilityState === 'visible') run(); };
+        document.addEventListener('visibilitychange', onVisible);
+        window.addEventListener('online', run);
+        return () => {
+            document.removeEventListener('visibilitychange', onVisible);
+            window.removeEventListener('online', run);
+        };
+    }, []);
+};

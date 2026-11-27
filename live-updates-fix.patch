@@ -1,0 +1,274 @@
+diff --git a/backend/package-lock.json b/backend/package-lock.json
+index 81869ca..a6058ab 100644
+--- a/backend/package-lock.json
++++ b/backend/package-lock.json
+@@ -7,7 +7,7 @@
+     "": {
+       "name": "fairshare-backend",
+       "version": "1.0.0",
+-      "license": "ISC",
++      "license": "MIT",
+       "dependencies": {
+         "bcrypt": "^6.0.0",
+         "cors": "^2.8.6",
+diff --git a/backend/routes/expenses.js b/backend/routes/expenses.js
+index 7c69c5b..7514102 100644
+--- a/backend/routes/expenses.js
++++ b/backend/routes/expenses.js
+@@ -265,13 +265,19 @@ router.put('/:expenseId', checkExpenseGroupMembership, validateBody(updateExpens
+         const changes = diffFields(expense, updates, ['amount', 'description', 'splits', 'expense_date', 'paid_by']);
+         const batch = db.batch();
+         batch.update(expDoc.ref, updates);
+-        if (Object.keys(changes).length > 0) {
++        const hasChanges = Object.keys(changes).length > 0;
++        const notifyIds = (updates.splits_userIds || expense.splits_userIds || []).filter(id => id !== userId);
++        if (hasChanges) {
+             addAuditEntry(batch, { groupId: expense.group_id, expenseId, action: AUDIT_ACTIONS.UPDATED, actorId: userId, changes });
++            for (const id of notifyIds) {
++                addNotification(batch, id, `"${req.user.username}" edited the expense "${description ?? expense.description}".`);
++            }
+         }
+         await batch.commit();
+ 
+         socketService.emitToGroup(expense.group_id, members, 'update_expenses', { groupId: expense.group_id, action: 'updated' });
+         socketService.emitToGroup(expense.group_id, members, 'update_summary', { groupId: expense.group_id });
++        if (hasChanges) notifyIds.forEach(id => socketService.emitToUser(id, 'update_notifications'));
+ 
+         res.json({ message: 'Expense updated' });
+     } catch (err) {
+diff --git a/backend/services/socketService.js b/backend/services/socketService.js
+index bf34d96..108aeed 100644
+--- a/backend/services/socketService.js
++++ b/backend/services/socketService.js
+@@ -6,12 +6,24 @@ const { accountExists } = require('./accountCheck');
+ 
+ let io;
+ 
++// The same events the screens already listen for, so no new client code is needed
++const RESYNC_EVENTS = ['update_summary', 'update_expenses', 'update_groups', 'update_notifications'];
++
+ const init = (server) => {
+     io = new Server(server, {
+         cors: {
+             origin: corsOrigin,
+             methods: ["GET", "POST"],
+             credentials: true
++        },
++        // Detect dead connections (phone locked, network switch) faster than the 25s + 20s defaults
++        pingInterval: 10000,
++        pingTimeout: 8000,
++        // After a short drop, Socket.io replays the events the client missed, in order.
++        // (Not possible after the server restarts, e.g. waking from sleep: see the resync below.)
++        connectionStateRecovery: {
++            maxDisconnectionDuration: 2 * 60 * 1000,
++            skipMiddlewares: false
+         }
+     });
+ 
+@@ -40,9 +52,15 @@ const init = (server) => {
+         const userId = socket.user.userId;
+         console.log(`User connected: ${userId} (Socket: ${socket.id})`);
+ 
+-        // Join a private room for this user
++        // Join a private room for this user (restored automatically when the connection was recovered)
+         socket.join(`user_${userId}`);
+ 
++        // Fresh connection or a drop that could not be recovered: events may have been missed, so tell this
++        // client to refetch. Without a groupId the screens refresh whatever group they are showing.
++        if (!socket.recovered) {
++            RESYNC_EVENTS.forEach(event => socket.emit(event, {}));
++        }
++
+         socket.on('disconnect', () => {
+             console.log(`User disconnected: ${userId}`);
+         });
+diff --git a/frontend/src/components/AppShell.jsx b/frontend/src/components/AppShell.jsx
+index 84d4930..4483e98 100644
+--- a/frontend/src/components/AppShell.jsx
++++ b/frontend/src/components/AppShell.jsx
+@@ -1,8 +1,8 @@
+-import { useState } from 'react';
++import { useEffect, useRef, useState } from 'react';
+ import { Link, useNavigate } from 'react-router-dom';
+ import { Bell, UserRound } from 'lucide-react';
+ import { useAuth } from '../auth/AuthContext';
+-import { useSocketEvents } from '../context/SocketContext';
++import { useResync, useSocketEvents } from '../context/SocketContext';
+ import { useApiData } from '../hooks/useApiData';
+ import { api } from '../api';
+ 
+@@ -32,15 +32,42 @@ const SignedInActions = () => {
+     const navigate = useNavigate();
+     const { data, reload } = useApiData(null, api.notifications);
+     const [seenAll, setSeenAll] = useState(false);
++    const [toast, setToast] = useState(null);
++    const knownIds = useRef(null); // null until the first load, so old notifications don't pop up as toasts
+     useSocketEvents(['update_notifications'], () => {
+         setSeenAll(false);
+         reload();
+     });
++    useResync(reload);
++
++    // Pop up a toast for any unread notification we haven't shown yet
++    useEffect(() => {
++        if (!data) return;
++        const list = data.notifications || [];
++        if (knownIds.current === null) {
++            knownIds.current = new Set(list.map(n => n.id));
++            return;
++        }
++        const fresh = list.filter(n => !knownIds.current.has(n.id) && !n.is_read);
++        list.forEach(n => knownIds.current.add(n.id));
++        if (fresh.length > 0) setToast(fresh[0].message);
++    }, [data]);
++
++    useEffect(() => {
++        if (!toast) return undefined;
++        const timer = setTimeout(() => setToast(null), 5000);
++        return () => clearTimeout(timer);
++    }, [toast]);
+ 
+     const unread = seenAll ? 0 : (data?.notifications || []).filter(n => !n.is_read).length;
+ 
+     return (
+         <div className="topbar-actions">
++            {toast && (
++                <div className="live-toast" role="status" onClick={() => { setToast(null); setSeenAll(true); navigate('/activity'); }}>
++                    {toast}
++                </div>
++            )}
+             <button
+                 className="btn btn-ghost icon-btn"
+                 aria-label={unread ? `Activity, ${unread} new` : 'Activity'}
+diff --git a/frontend/src/context/SocketContext.jsx b/frontend/src/context/SocketContext.jsx
+index c66e3ee..60c6fcb 100644
+--- a/frontend/src/context/SocketContext.jsx
++++ b/frontend/src/context/SocketContext.jsx
+@@ -51,3 +51,33 @@ export const useSocketEvents = (events, onEvent) => {
+         return () => names.forEach(name => socket.off(name, handler));
+     }, [socket, eventKey]);
+ };
++
++/**
++ * Optional speed-up: refetch right when the app returns to the foreground or the device comes back online,
++ * instead of waiting for Socket.io to notice the dead connection and reconnect. Reconnects themselves are
++ * handled by the server (it re-sends the update events when a client connects), not here.
++ */
++// eslint-disable-next-line react-refresh/only-export-components
++export const useResync = (onResync) => {
++    const handlerRef = useRef(onResync);
++    useEffect(() => {
++        handlerRef.current = onResync;
++    });
++
++    useEffect(() => {
++        let last = 0;
++        const run = () => {
++            const now = Date.now();
++            if (now - last < 2000) return;
++            last = now;
++            handlerRef.current();
++        };
++        const onVisible = () => { if (document.visibilityState === 'visible') run(); };
++        document.addEventListener('visibilitychange', onVisible);
++        window.addEventListener('online', run);
++        return () => {
++            document.removeEventListener('visibilitychange', onVisible);
++            window.removeEventListener('online', run);
++        };
++    }, []);
++};
+diff --git a/frontend/src/pages/Activity.jsx b/frontend/src/pages/Activity.jsx
+index a04639f..d5f2f32 100644
+--- a/frontend/src/pages/Activity.jsx
++++ b/frontend/src/pages/Activity.jsx
+@@ -2,7 +2,7 @@ import { useEffect } from 'react';
+ import { Bell } from 'lucide-react';
+ import { api } from '../api';
+ import { useApiData } from '../hooks/useApiData';
+-import { useSocketEvents } from '../context/SocketContext';
++import { useResync, useSocketEvents } from '../context/SocketContext';
+ import { EmptyState, ErrorNotice, Spinner } from '../components/ui';
+ import { timeAgo } from '../utils/format';
+ 
+@@ -10,6 +10,7 @@ import { timeAgo } from '../utils/format';
+ export default function Activity() {
+     const { data, error, loading, reload } = useApiData(null, api.notifications);
+     useSocketEvents(['update_notifications'], reload);
++    useResync(reload);
+ 
+     // Opening this screen marks everything as read
+     useEffect(() => {
+diff --git a/frontend/src/pages/Group.jsx b/frontend/src/pages/Group.jsx
+index 5ad30ee..76a053f 100644
+--- a/frontend/src/pages/Group.jsx
++++ b/frontend/src/pages/Group.jsx
+@@ -4,7 +4,7 @@ import { ArrowLeft, UserPlus, Plus, MoreVertical, LogOut, Trash2, Receipt } from
+ import { api } from '../api';
+ import { useAuth } from '../auth/AuthContext';
+ import { useApiData } from '../hooks/useApiData';
+-import { useSocketEvents } from '../context/SocketContext';
++import { useResync, useSocketEvents } from '../context/SocketContext';
+ import { Avatar, EmptyState, ErrorNotice, Sheet, Spinner } from '../components/ui';
+ import { ExpenseRow } from '../components/ExpenseRow';
+ import { ExpenseDetailSheet } from '../components/ExpenseDetailSheet';
+@@ -43,6 +43,7 @@ export default function Group() {
+     const { user } = useAuth();
+     const { data, error, loading, reload } = useApiData(`group_${groupId}`, () => loadGroup(groupId));
+     useSocketEvents(LIVE_EVENTS, (payload) => { if (!payload?.groupId || payload.groupId === groupId) reload(); });
++    useResync(reload);
+ 
+     const [openEntry, setOpenEntry] = useState(null);
+     const [settle, setSettle] = useState(null);
+diff --git a/frontend/src/pages/Home.jsx b/frontend/src/pages/Home.jsx
+index c00914d..e5e60f4 100644
+--- a/frontend/src/pages/Home.jsx
++++ b/frontend/src/pages/Home.jsx
+@@ -4,7 +4,7 @@ import { Plus, Users, ChevronRight } from 'lucide-react';
+ import { api } from '../api';
+ import { useAuth } from '../auth/AuthContext';
+ import { useApiData } from '../hooks/useApiData';
+-import { useSocketEvents } from '../context/SocketContext';
++import { useResync, useSocketEvents } from '../context/SocketContext';
+ import { Avatar, BalanceText, EmptyState, ErrorNotice, Sheet, Spinner } from '../components/ui';
+ import { PendingPayments } from '../components/PendingPayments';
+ import { SettleSheet } from '../components/SettleSheet';
+@@ -32,6 +32,7 @@ export default function Home() {
+     const navigate = useNavigate();
+     const { data, error, loading, reload } = useApiData('overview', api.overview);
+     useSocketEvents(LIVE_EVENTS, reload);
++    useResync(reload);
+ 
+     const [settlePerson, setSettlePerson] = useState(null);   // person chosen from the list
+     const [settleTarget, setSettleTarget] = useState(null);   // { person, group } being settled
+diff --git a/frontend/src/styles.css b/frontend/src/styles.css
+index 8462cf6..d702569 100644
+--- a/frontend/src/styles.css
++++ b/frontend/src/styles.css
+@@ -266,3 +266,26 @@ button.list-item:hover, a.list-item:hover { background: var(--surface-2); text-d
+ .landing-steps { display: grid; gap: 0.75rem; }
+ @media (min-width: 640px) { .landing-steps { grid-template-columns: repeat(3, 1fr); } }
+ .footer { text-align: center; color: var(--text-muted); font-size: 0.8rem; padding: 1rem 1rem 6rem; } /* clears the Add expense button */
++
++/* Live notification toast */
++.live-toast {
++    position: fixed;
++    top: calc(env(safe-area-inset-top, 0px) + 64px);
++    left: 50%;
++    transform: translateX(-50%);
++    z-index: 1000;
++    max-width: min(92vw, 420px);
++    padding: 12px 16px;
++    border-radius: 12px;
++    background: #111827;
++    color: #fff;
++    font-size: 0.9rem;
++    line-height: 1.35;
++    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.25);
++    cursor: pointer;
++    animation: live-toast-in 0.2s ease-out;
++}
++@keyframes live-toast-in {
++    from { opacity: 0; transform: translate(-50%, -8px); }
++    to { opacity: 1; transform: translate(-50%, 0); }
++}

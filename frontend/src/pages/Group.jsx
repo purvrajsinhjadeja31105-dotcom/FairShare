@@ -4,7 +4,7 @@ import { ArrowLeft, UserPlus, Plus, MoreVertical, LogOut, Trash2, Receipt } from
 import { api } from '../api';
 import { useAuth } from '../auth/AuthContext';
 import { useApiData } from '../hooks/useApiData';
-import { useSocketEvents } from '../context/SocketContext';
+import { useResync, useSocketEvents } from '../context/SocketContext';
 import { Avatar, EmptyState, ErrorNotice, Sheet, Spinner } from '../components/ui';
 import { ExpenseRow } from '../components/ExpenseRow';
 import { ExpenseDetailSheet } from '../components/ExpenseDetailSheet';
@@ -43,6 +43,7 @@ export default function Group() {
     const { user } = useAuth();
     const { data, error, loading, reload } = useApiData(`group_${groupId}`, () => loadGroup(groupId));
     useSocketEvents(LIVE_EVENTS, (payload) => { if (!payload?.groupId || payload.groupId === groupId) reload(); });
+    useResync(reload);
 
     const [openEntry, setOpenEntry] = useState(null);
     const [settle, setSettle] = useState(null);

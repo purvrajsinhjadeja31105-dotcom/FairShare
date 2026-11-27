@@ -265,13 +265,19 @@ router.put('/:expenseId', checkExpenseGroupMembership, validateBody(updateExpens
         const changes = diffFields(expense, updates, ['amount', 'description', 'splits', 'expense_date', 'paid_by']);
         const batch = db.batch();
         batch.update(expDoc.ref, updates);
-        if (Object.keys(changes).length > 0) {
+        const hasChanges = Object.keys(changes).length > 0;
+        const notifyIds = (updates.splits_userIds || expense.splits_userIds || []).filter(id => id !== userId);
+        if (hasChanges) {
             addAuditEntry(batch, { groupId: expense.group_id, expenseId, action: AUDIT_ACTIONS.UPDATED, actorId: userId, changes });
+            for (const id of notifyIds) {
+                addNotification(batch, id, `"${req.user.username}" edited the expense "${description ?? expense.description}".`);
+            }
         }
         await batch.commit();
 
         socketService.emitToGroup(expense.group_id, members, 'update_expenses', { groupId: expense.group_id, action: 'updated' });
         socketService.emitToGroup(expense.group_id, members, 'update_summary', { groupId: expense.group_id });
+        if (hasChanges) notifyIds.forEach(id => socketService.emitToUser(id, 'update_notifications'));
 
         res.json({ message: 'Expense updated' });
     } catch (err) {
